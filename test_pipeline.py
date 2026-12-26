@@ -49,3 +49,10 @@ def test_permutation_test_separates_skill_from_noise():
     noise = np.random.default_rng(1).choice([-1, 1], (60, 6))
     assert p.permutation_p(noise, truth, n=500) > 0.05
     assert p.permutation_p(np.column_stack([noise, truth]), truth, n=500) < 0.01
+
+
+def test_shift_test_separates_skill_from_noise():
+    rng = np.random.default_rng(2)
+    truth = rng.choice([-1, 1], 60)
+    assert p.shift_p(truth[:, None], truth) == pytest.approx(1 / 60)
+    assert p.shift_p(rng.choice([-1, 1], (60, 6)), truth) > 0.05

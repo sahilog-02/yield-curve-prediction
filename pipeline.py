@@ -16,6 +16,7 @@ from sklearn.compose import ColumnTransformer
 from sklearn.decomposition import PCA
 from sklearn.linear_model import Lasso, LinearRegression, Ridge
 from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
+from sklearn.multioutput import MultiOutputRegressor
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
@@ -38,7 +39,11 @@ MODELS = {
     "LASSO": (Lasso(max_iter=50_000), {"model__alpha": [0.001, 0.003, 0.01, 0.03, 0.1, 0.3]}),
     "KNN": (KNeighborsRegressor(), {"model__n_neighbors": [3, 5, 10, 20]}),
     "CART": (DecisionTreeRegressor(random_state=0), {"model__max_depth": [1, 2, 3], "model__min_samples_leaf": [5, 10]}),
-    "MLP": (MLPRegressor(hidden_layer_sizes=(8,), solver="lbfgs", max_iter=2000, random_state=0), {"model__alpha": [0.1, 1, 10, 100]}),
+    # One network per target: scikit-learn 1.10's multi-output loss is averaged over outputs but its gradient is not, which breaks lbfgs
+    "MLP": (
+        MultiOutputRegressor(MLPRegressor(hidden_layer_sizes=(8,), solver="lbfgs", max_iter=2000, random_state=0)),
+        {"model__estimator__alpha": [0.1, 1, 10, 100]},
+    ),
 }
 
 
@@ -87,7 +92,7 @@ def forecast(quarterly, origin, name):
     fitted = search.fit(X, y).best_estimator_
     x_now = quarterly.loc[[origin]]
     if name == "MLP":  # a single seed is too noisy on this few rows
-        pred = np.mean([clone(fitted).set_params(model__random_state=s).fit(X, y).predict(x_now)[0] for s in SEEDS], axis=0)
+        pred = np.mean([clone(fitted).set_params(model__estimator__random_state=s).fit(X, y).predict(x_now)[0] for s in SEEDS], axis=0)
     else:
         pred = fitted.predict(x_now)[0]
     row = dict(zip(y.columns, pred))
@@ -111,6 +116,14 @@ def permutation_p(pred_sign, actual_sign, n=20_000, seed=0):
     observed = (pred_sign == actual_sign[:, None]).mean(axis=0).max()
     best = [(pred_sign == rng.permutation(actual_sign)[:, None]).mean(axis=0).max() for _ in range(n)]
     return (1 + np.sum(np.array(best) >= observed - 1e-12)) / (n + 1)
+
+
+def shift_p(pred_sign, actual_sign):
+    """Same best-of-models test, but rotating the actual series so its streaks survive."""
+    n = len(actual_sign)
+    observed = (pred_sign == actual_sign[:, None]).mean(axis=0).max()
+    best = [(pred_sign == np.roll(actual_sign, k)[:, None]).mean(axis=0).max() for k in range(1, n)]
+    return (1 + np.sum(np.array(best) >= observed - 1e-12)) / n
 
 
 def direction_table(pred, actual, majority):
@@ -158,13 +171,15 @@ def evaluate(quarterly, forecasts):
     pre = quarterly.loc[: pd.Period(FIRST_TARGET, "Q") - 1, TENORS]
     pca = PCA(3).fit(StandardScaler().fit_transform(pre))
     full = PCA(3).fit(StandardScaler().fit_transform(quarterly.loc[:LAST_TARGET, TENORS]))
+    signs, true_signs = np.sign(pred[moved]).to_numpy(), np.sign(truth[moved]).to_numpy()
     summary = {
         "quarters": len(quarterly),
         "first_quarter": str(quarterly.index[0]),
         "refits": N_MAIN,
         "flat_slope_quarters_excluded": int((~moved).sum()),
         "best_model": direction.loc[list(MODELS), "accuracy"].idxmax(),
-        "best_of_6_permutation_p": permutation_p(np.sign(pred[moved]).to_numpy(), np.sign(truth[moved]).to_numpy()),
+        "best_of_6_permutation_p": permutation_p(signs, true_signs),
+        "best_of_6_circular_shift_p": shift_p(signs, true_signs),
         "pca3_variance_first_training_window": float(pca.explained_variance_ratio_.sum()),
         "pca3_variance_full_sample": float(full.explained_variance_ratio_.sum()),
         "lasso_constant_slope_forecasts": int((main.loc[main.model == "LASSO", "slope_coefs"] == 0).sum()),
@@ -181,7 +196,8 @@ def update_readme(direction, ratio, late_dir, s):
         lines.append(f"| {name} | {r.accuracy:.1%} ({r.hits:.0f}/{r.n:.0f}) | {r.ci_low:.0%} to {r.ci_high:.0%} | {rmse} | {late.hits:.0f}/{late.n:.0f} |")
     lines += [
         "",
-        f"- Best-of-6 permutation test: p = {s['best_of_6_permutation_p']:.3f}",
+        f"- Best-of-6 permutation test, which ignores streaks: p = {s['best_of_6_permutation_p']:.3f}",
+        f"- Best-of-6 circular-shift test, which preserves streaks: p = {s['best_of_6_circular_shift_p']:.3f}",
         f"- Variance explained by 3 PCA factors: {s['pca3_variance_full_sample']:.2%} (first training window: {s['pca3_variance_first_training_window']:.2%})",
         f"- LASSO dropped every feature for slope in {s['lasso_constant_slope_forecasts']} of {s['refits']} refits, so those forecasts are a constant",
         f"- Quarters with no slope change, excluded from direction scoring: {s['flat_slope_quarters_excluded']}",
@@ -201,7 +217,7 @@ def main():
     forecasts = pd.DataFrame(rows)
     direction, ratio, late_dir, summary = evaluate(quarterly, forecasts)
 
-    forecasts.round(4).to_csv(RESULTS / "forecasts.csv", index=False)
+    forecasts.round(6).to_csv(RESULTS / "forecasts.csv", index=False)
     direction.round(4).to_csv(RESULTS / "slope_direction.csv", index_label="model")
     ratio.round(4).to_csv(RESULTS / "rmse_vs_no_change.csv", index_label="model")
     late_dir.round(4).to_csv(RESULTS / "later_holdout_direction.csv", index_label="model")

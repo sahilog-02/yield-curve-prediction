@@ -1,0 +1,13 @@
+{
+  "quarters": 163,
+  "first_quarter": "1986Q1",
+  "refits": 59,
+  "flat_slope_quarters_excluded": 0,
+  "best_model": "CART",
+  "best_of_6_permutation_p": 0.00904954752262387,
+  "best_of_6_circular_shift_p": 0.15254237288135594,
+  "pca3_variance_first_training_window": 0.9994602095093836,
+  "pca3_variance_full_sample": 0.9995978188367614,
+  "lasso_constant_slope_forecasts": 36,
+  "later_holdout_quarters": 5
+}
