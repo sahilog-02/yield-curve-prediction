@@ -107,6 +107,11 @@ def majority_direction(quarterly, origin):
     return 1 if (slope > 0).sum() >= (slope < 0).sum() else -1
 
 
+def momentum_direction(quarterly, origin):
+    """Baseline: the slope repeats the direction of its latest known change."""
+    return np.sign(training_set(quarterly, origin)[1]["SLOPE"].iloc[-1])
+
+
 def permutation_p(pred_sign, actual_sign, n=20_000, seed=0):
     """P(best model's accuracy >= observed) when actual directions are shuffled.
 
@@ -126,10 +131,10 @@ def shift_p(pred_sign, actual_sign):
     return (1 + np.sum(np.array(best) >= observed - 1e-12)) / n
 
 
-def direction_table(pred, actual, majority):
+def direction_table(pred, actual, baselines):
     """Accuracy on quarters where the slope actually moved."""
     moved = actual != 0
-    signs = np.sign(pred.assign(**{"Majority baseline": majority}))[moved]
+    signs = np.sign(pred.assign(**baselines))[moved]
     truth = np.sign(actual[moved])
     rows = {}
     for name in signs:
@@ -149,12 +154,14 @@ def evaluate(quarterly, forecasts):
     def slope_wide(df):
         return df.pivot(index="target_quarter", columns="model", values="SLOPE")[list(MODELS)]
 
-    def majority(index):
-        return [majority_direction(quarterly, pd.Period(q, "Q") - 1) for q in index]
+    def baselines(index):
+        origins = [pd.Period(q, "Q") - 1 for q in index]
+        rules = {"Majority baseline": majority_direction, "Momentum baseline": momentum_direction}
+        return {name: [rule(quarterly, o) for o in origins] for name, rule in rules.items()}
 
     pred = slope_wide(main)
     truth = actual.loc[pred.index, "SLOPE"]
-    direction = direction_table(pred, truth, majority(pred.index))
+    direction = direction_table(pred, truth, baselines(pred.index))
 
     # RMSE relative to predicting no change; below 1 beats it
     ratio = {}
@@ -166,7 +173,7 @@ def evaluate(quarterly, forecasts):
 
     moved = truth != 0
     late_pred = slope_wide(late)
-    late_dir = direction_table(late_pred, actual.loc[late_pred.index, "SLOPE"], majority(late_pred.index))
+    late_dir = direction_table(late_pred, actual.loc[late_pred.index, "SLOPE"], baselines(late_pred.index))
 
     pre = quarterly.loc[: pd.Period(FIRST_TARGET, "Q") - 1, TENORS]
     pca = PCA(3).fit(StandardScaler().fit_transform(pre))

@@ -40,7 +40,7 @@ def test_quarter_end_uses_one_common_date():
 def test_flat_quarters_are_not_scored():
     index = list("abcd")
     pred = pd.DataFrame({"m": [0.1, -0.1, 0.1, 0.1]}, index=index)
-    table = p.direction_table(pred, pd.Series([0.2, -0.3, 0.0, -0.1], index=index), [1, 1, 1, 1])
+    table = p.direction_table(pred, pd.Series([0.2, -0.3, 0.0, -0.1], index=index), {"base": [1, 1, 1, 1]})
     assert (table.loc["m", "hits"], table.loc["m", "n"]) == (2, 3)
 
 
@@ -56,3 +56,9 @@ def test_shift_test_separates_skill_from_noise():
     truth = rng.choice([-1, 1], 60)
     assert p.shift_p(truth[:, None], truth) == pytest.approx(1 / 60)
     assert p.shift_p(rng.choice([-1, 1], (60, 6)), truth) > 0.05
+
+
+def test_momentum_uses_the_latest_known_slope_change(quarterly):
+    slope = (quarterly["DGS10"] - quarterly["DGS2"]).round(2)
+    expected = np.sign(round(slope[ORIGIN] - slope[ORIGIN - 1], 2))
+    assert p.momentum_direction(quarterly, ORIGIN) == expected
